@@ -409,9 +409,14 @@ class AppV101:
         w=int((len(label)*6.8+28)*self.font_scale)
         return w+10 if kind=='success' else w
 
-    def _layout_grupos(self,grupos,y0=64):
-        """v11.6: barra agrupada por contexto - cada grupo tem legenda visivel."""
-        self.toolbar_groups=[]; self.botoes_toolbar=[]; self.botoes_filtro=[]
+    def _layout_grupos(self,grupos,y0=64,limpar=True):
+        """v11.6: barra agrupada por contexto - cada grupo tem legenda visivel.
+
+        limpar=False permite anexar grupos (ex.: PLUGINS) sem apagar os
+        grupos principais da barra contextual.
+        """
+        if limpar:
+            self.toolbar_groups=[]; self.botoes_toolbar=[]; self.botoes_filtro=[]
         x=8; y=y0; cap_h=13; bnt_h=26; pad=6; gap=7; interno=5
         max_x=self.left_w-8
         for titulo,defs in grupos:
@@ -522,7 +527,7 @@ class AppV101:
         if botoes_plugin:
             # Agrupa botoes de plugin num grupo proprio na toolbar
             grupos_plugin=[("PLUGINS",[(b['label'],b['key'],b.get('kind','action')) for b in botoes_plugin])]
-            self._layout_grupos(grupos_plugin,y0=self._toolbar_bottom+8)
+            self._layout_grupos(grupos_plugin,y0=self._toolbar_bottom+8,limpar=False)
 
     # TOOLTIP
     def _get_tooltip_at(self, mx, my):
@@ -5058,8 +5063,55 @@ class AppV101:
                 self.familia_botoes.append(b); b.draw(canvas,self.font_scale); y+=32
             b=ButtonV5(x0+10,self.view_h-84,self.right_w-20,26,"VOLTAR [ESC]",'fam_voltar','success'); b.draw(canvas,self.font_scale)
 
+    def _garantir_janela_visivel(self):
+        """FIX v11.9: o OpenCV salva o tamanho da janela no registro do Windows
+        (HKCU\\Software\\OpenCV\\HighGUI\\Windows\\<titulo>). Se uma execucao
+        anterior deixou a janela minuscula ou fora da tela, o app abria
+        'invisivel'. Localiza a janela pelo titulo e corrige tamanho/posicao."""
+        if os.name != 'nt':
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            hwnd = user32.FindWindowW(None, self.JANELA)
+            if not hwnd:
+                return
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return
+            sw = user32.GetSystemMetrics(0)
+            sh = user32.GetSystemMetrics(1)
+            w = rect.right - rect.left
+            h = rect.bottom - rect.top
+            x, y = rect.left, rect.top
+            mudar = False
+            # Janela menor que ~55% da tela = tamanho restaurado invalido
+            if w < int(sw * 0.55) or h < int(sh * 0.55):
+                w = min(self.view_w, max(900, sw - 40))
+                h = min(self.view_h, max(560, sh - 80))
+                x, y = 10, 10
+                mudar = True
+            # Janela totalmente/parcialmente fora da area visivel
+            if x < -w + 80 or x > sw - 120 or y < -40 or y > sh - 120:
+                x, y = 10, 10
+                mudar = True
+            if mudar:
+                user32.MoveWindow(hwnd, int(x), int(y), int(w), int(h), True)
+                user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+
     def iniciar(self):
-        cv2.namedWindow(self.JANELA,cv2.WINDOW_NORMAL); cv2.resizeWindow(self.JANELA,self.view_w,self.view_h); cv2.moveWindow(self.JANELA,10,10); cv2.setMouseCallback(self.JANELA,self._on_mouse); self._rebuild_toolbar(); self.botoes_tab[0].ativo=True
+        cv2.namedWindow(self.JANELA,cv2.WINDOW_NORMAL)
+        # FIX v11.9: resizeWindow antes do primeiro imshow e ignorado por algumas
+        # versoes do OpenCV; mostra um frame inicial e so entao aplica o tamanho.
+        try:
+            import numpy as _np
+            cv2.imshow(self.JANELA, _np.zeros((self.view_h, self.view_w, 3), dtype=_np.uint8))
+        except Exception:
+            pass
+        cv2.resizeWindow(self.JANELA,self.view_w,self.view_h); cv2.moveWindow(self.JANELA,10,10); self._garantir_janela_visivel(); cv2.setMouseCallback(self.JANELA,self._on_mouse); self._rebuild_toolbar(); self.botoes_tab[0].ativo=True
         self._oferecer_recuperacao()
         print(f"\nOK v11.2 - {self.view_w}x{self.view_h} Backend:{self.backend_info} | Visao:{self.view_atual.upper()} | GPU:{'ON' if self.gpu_ativo else 'OFF'} | Ctrl+K comandos | feche pela janela (X)")
         self.plugin_mgr.on_app_start(self)

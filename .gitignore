@@ -17,6 +17,7 @@ venv/
 
 # Saídas locais de execução / treino
 saida_*/
+PROJETOS/
 capturas/
 runs/
 checkpoints/
