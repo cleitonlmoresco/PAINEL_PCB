@@ -405,6 +405,7 @@ class AppV101:
             ButtonV5(356,3,92,25,"Salvar [S]",'salvar','success'),
             ButtonV5(456,3,104,25,"Desfazer [Z]",'undo','default'),
             ButtonV5(568,3,112,25,"Refazer [C+Y]",'redo','default'),
+            ButtonV5(max(700,self.view_w-330),3,118,25,"Diff",'modo_diff','toggle'),
             ButtonV5(self.view_w-204,3,96,25,"GPU [J]",'toggle_gpu','toggle'),
             ButtonV5(self.view_w-100,3,92,25,"Menu",'sidebar','toggle'),
         ]
@@ -4824,6 +4825,9 @@ class AppV101:
                 b.label='GPU ON [J]' if self.gpu_ativo else 'GPU OFF [J]'
                 b.ativo=self.gpu_ativo
             if b.key=='sidebar': b.ativo=(self.right_mode=='menu')
+            if b.key=='modo_diff':
+                b.ativo=self.modo_diff
+                b.label='Diff ON' if self.modo_diff else 'Diff'
             b.draw(canvas,self.font_scale)
         cv2.rectangle(canvas,(0,30),(self.view_w,60),THEME['panel_tab'],-1)
         cv2.line(canvas,(0,60),(self.view_w,60),THEME['border'],1)
