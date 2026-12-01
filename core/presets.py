@@ -1,3 +1,5 @@
+import colorsys
+
 import cv2
 
 PRESETS_BANCADA_V84 = {
@@ -25,14 +27,38 @@ _CORES_EXTRA = [
     ('Azul Vivo',(255,80,0)),('Azul Claro',(255,180,80)),('Ciano Neon',(220,220,0)),('Turquesa',(200,200,60)),
     ('Verde Lima',(80,220,80)),('Verde Floresta',(40,180,40)),('Amarelo Ouro',(0,215,255)),('Laranja',(0,140,255)),
     ('Roxo Neon',(200,0,200)),('Violeta',(180,60,220)),('Magenta',(255,0,200)),('Rosa Choque',(180,80,255)),
-    ('Rosa Claro',(200,120,255)),('Vermelho',(0,0,255)),('Vermelho Claro',(80,80,255)),('Branco',(240,240,240)),
+    ('Rosa Claro',(200,120,255)),('Vermelho',(0,0,255)),('Vinho',(60,0,120)),('Branco',(240,240,240)),
     ('Cinza Claro',(180,180,180)),('Cinza',(140,140,140)),('Coral',(80,80,255)),('Salmon',(100,100,255)),
     ('Dourado',(0,180,255)),('Lime',(100,255,100)),('Menta',(150,255,150)),('Teal',(180,180,0)),
     ('Lavanda',(255,120,180)),('Pêssego',(120,160,255)),('Oliva',(60,120,120)),('Cobre',(50,100,180)),
     ('Prata',(192,192,192)),('Bronze',(60,130,200)),('Indigo',(180,0,100)),('Esmeralda',(80,180,80)),
 ]
 # 40 opções: 8 CB-safe + 32 clássicas
-PALETA_32 = OKABE_ITO + _CORES_EXTRA
+PALETA_32_BRUTA = OKABE_ITO + _CORES_EXTRA
+
+
+def eh_cor_laranja(cor_bgr, h_min=12.0, h_max=50.0, dist_max=70.0):
+    """True para laranjas/terrosos/dourados que se confundem com o pad manual.
+
+    O pad manual (sem familia) e desenhado em BGR (0,165,255), um laranja vivo.
+    Cores de familia nessa faixa fazem o operador achar que o pad tem conexao.
+    """
+    try:
+        b, g, r = [float(x) for x in cor_bgr[:3]]
+    except Exception:
+        return False
+    h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+    hd = h * 360.0
+    if h_min <= hd <= h_max and s >= 0.30 and v >= 0.20:
+        return True
+    # distancia RGB ao laranja do pad manual (255,165,0)
+    d = ((r - 255.0) ** 2 + (g - 165.0) ** 2 + (b - 0.0) ** 2) ** 0.5
+    return d < dist_max
+
+
+# 32 cores de familia: 8 CB-safe + 24 classicas, sem laranja/dourado/terra
+PALETA_FAMILIAS = [(nome, cor) for nome, cor in PALETA_32_BRUTA if not eh_cor_laranja(cor)]
+PALETA_32 = PALETA_FAMILIAS  # compatibilidade: familias nunca usam laranja
 
 THEME = {'bg':(243,244,246), 'panel_tab':(250,250,251), 'panel_toolbar':(255,255,255),
          'panel_inspector':(250,250,251), 'panel_status':(255,255,255),

@@ -4,9 +4,10 @@ import json
 import glob
 import re
 import hashlib
+import random
 from pathlib import Path
 
-from core.presets import PALETA
+from core.presets import PALETA_FAMILIAS
 
 
 def _hash_sessao(data: dict) -> str:
@@ -101,7 +102,8 @@ def carregar_medicoes_e_nets(csv_path):
                     if fam_id and fam_id.isdigit():
                         fid=int(fam_id)
                         if fid not in nets_dict:
-                            nets_dict[fid]={'id':fid,'nome':fam_nome or f'Familia {fid}','cor':PALETA[fid%len(PALETA)][1],'pads':[]}
+                            cor=list(random.Random(fid).choice(PALETA_FAMILIAS)[1])
+                            nets_dict[fid]={'id':fid,'nome':fam_nome or f'Familia {fid}','cor':cor,'pads':[]}
                         nets_dict[fid]['pads'].append(pid)
                 except Exception:
                     continue

@@ -17,6 +17,8 @@ import copy
 import re
 import time
 import colorsys
+import random
+import zlib
 import unicodedata
 import webbrowser
 import uuid
@@ -53,7 +55,7 @@ from core.detector import detectar_pads_com_mascara_v84, detectar_pads_tiles
 from core.imgio import ler_imagem, imwrite as imwrite_u
 from core.detector_smart import detectar_pads_smart, detectar_por_exemplo
 from anomalias_modulo import executar_comparacao
-from core.presets import PRESETS_BANCADA_V84, PALETA, PALETA_32, THEME, CORES_SEMANTICAS, CORES_STATUS, DESCRICOES_BOTOES, FORMAS_COMPONENTE, COMPONENTES_TIPOS, cor_semantica
+from core.presets import PRESETS_BANCADA_V84, PALETA, PALETA_32, THEME, CORES_SEMANTICAS, CORES_STATUS, DESCRICOES_BOTOES, FORMAS_COMPONENTE, COMPONENTES_TIPOS, cor_semantica, eh_cor_laranja
 from storage.loader import carregar_pads_csv, carregar_medicoes_e_nets, carregar_componentes_csv, carregar_projeto_universal
 from storage.loader import resolver_img_sessao as _loader_resolver_img, procurar_imagem_projeto as _loader_procurar_img
 from storage.saver import salvar_csvs, salvar_png, salvar_componentes_csv
@@ -307,6 +309,7 @@ class AppV101:
             ('Excluir anotacao', 'DEL', 'anot_excluir', 'danger'),
         ]
         self._carregar_sessao()
+        self._sanear_cores_todas_views()
         if not self._gpu_pref_carregada and bool(self.prefs.get('gpu_manual')) and self.prefs.get('gpu_ativo') is not None:
             self.gpu_ativo=bool(self.prefs.get('gpu_ativo'))
             self.gpu_info=gpu_lib.ativar(self.gpu_ativo); self.gpu_ativo=gpu_lib.usando_gpu(); self._gpu_pref_carregada=True
@@ -507,7 +510,7 @@ class AppV101:
         if self.tab=='calibrar':
             grupos=[
                 ("DETECCAO",[("Detectar",'detectar','success'),("Smart",'detectar_smart','toggle'),("IA ONNX",'modo_detector_ia','toggle'),("Exemplo",'detectar_exemplo','action'),("Tiles",'detectar_tiles','action'),("Reset",'reset','danger')]),
-                ("VISAO",[("Mascara",'mascara','toggle'),("IDs",'toggle_ids','toggle'),("Fit",'fit','default'),("Vincular",'vincular_views','action'),("Foto da visao",'view_img','action')]),
+                ("VISAO",[("Mascara",'mascara','toggle'),("IDs",'toggle_ids','toggle'),("Fit",'fit','default'),("Vincular",'vincular_views','action'),("Vinc. manual",'vincular_manual','action'),("Foto da visao",'view_img','action')]),
                 ("FILTROS",[("Todos",'f_todos','filter'),("Auto",'f_auto','filter'),("Manual",'f_manual','filter'),("Buscar",'buscar','action')]),
             ]
         else:
@@ -1104,6 +1107,7 @@ class AppV101:
         if getattr(self,'auto_vincular',True):
             try: self._auto_vincular_todas_visoes()
             except Exception: pass
+        self._sanear_cores_todas_views()
         prefs_lib.adicionar_recente(self.prefs,pasta)
         nome=os.path.basename(pasta)
         extra=f" | {len(self.componentes)} comp" if self.componentes else ""
@@ -1162,6 +1166,7 @@ class AppV101:
         self.drag_mode=None; self.drag_source=None; self._drag_pad_orig=None
         self.filter_status=None; self.filter_tipo=None; self.search_id=None
         self.undo_stack.clear(); self.redo_stack.clear()
+        self._sanear_cores_familias()
         self._rebuild_pad_to_net(); self._recalc_next_id(); self._clamp_familia_scroll(); self._invalidar_cache_visiveis()
 
     _TOKENS_VIEW={'frente':('frente','front','top','superior','src'),
@@ -1429,7 +1434,7 @@ class AppV101:
                 n=self._net_uid_em(nets,uid)
                 if n is None:
                     nid=vd.get('next_net_id') or (max((x.get('id',0) for x in nets),default=0)+1)
-                    n={'id':nid,'pads':[],'nome':nome,'cor':cor or [80,140,255],'uid':uid}
+                    n={'id':nid,'pads':[],'nome':nome,'cor':cor or [200,120,0],'uid':uid}
                     nets.append(n); vd['next_net_id']=nid+1
                 for p in pads:
                     if p.get('link') in todos and p.get('id') not in n['pads']:
@@ -1455,7 +1460,7 @@ class AppV101:
             alvo=self._net_uid_em(nets,uid)
             if alvo:
                 alvo['nome']=net.get('nome','')
-                alvo['cor']=list(net.get('cor',alvo.get('cor',[80,140,255])))
+                alvo['cor']=list(net.get('cor',alvo.get('cor',[200,120,0])))
         self._marcar_dirty()
 
     def _alvos_do_link(self,link):
@@ -1944,7 +1949,7 @@ class AppV101:
             membros=[ids[i] for i in (n.get('pads') or []) if 0<=i<len(ids)]
             if not membros: continue
             self.nets.append({'id':self.next_net_id,'nome':n['nome'],
-                              'cor':list(n.get('cor') or [80,140,255]),'pads':membros})
+                              'cor':list(n.get('cor') or self._proxima_cor_familia()),'pads':membros})
             self.next_net_id+=1
         self.pads.sort(key=lambda pp:(pp['cy']//80,pp['cx']))
         self._rebuild_pad_to_net(); self._invalidar_cache_visiveis(); self._marcar_dirty()
@@ -2610,29 +2615,79 @@ class AppV101:
             p=self.pads[i]; d=np.hypot(p["cx"]-ox,p["cy"]-oy)
             if d<best_d: best_d=d; best=i
         return best
+    def _cor_aleatoria_familia(self,evitar=None):
+        """Cor de familia aleatoria, nunca laranja; evita as ja usadas."""
+        usadas={tuple(c) for c in (evitar or ()) if c}
+        opcoes=[tuple(c) for _,c in PALETA_32 if tuple(c) not in usadas]
+        if opcoes:
+            return [int(x) for x in random.choice(opcoes)]
+        # Paleta esgotada: gera HSV aleatorio fora da faixa laranja
+        while True:
+            h=random.random()
+            if not (12.0/360.0 <= h <= 50.0/360.0):
+                break
+        s=random.uniform(0.65,0.95); v=random.uniform(0.82,1.0)
+        r,g,b=colorsys.hsv_to_rgb(h,s,v)
+        return [int(b*255),int(g*255),int(r*255)]
+
+    def _cor_estavel_familia(self,net):
+        """Cor estavel (hash do projeto+id) para familia antiga sem cor."""
+        seed=f"{self.out_dir}:{net.get('id',0)}".encode('utf-8')
+        rnd=random.Random(zlib.crc32(seed))
+        return [int(x) for x in rnd.choice(PALETA_32)[1]]
+
     def _cor_familia(self,net):
-        if 'cor' in net and net['cor']:
-            return tuple(net['cor'])
-        # FIX v11: 32 cores + geração infinita HSV
-        if len(PALETA_32) > 0:
-            idx = (net['id']-1) % len(PALETA_32)
-            if idx < len(PALETA_32):
-                return tuple(PALETA_32[idx][1])
-        # fallback golden ratio
-        import colorsys
-        h = (net['id'] * 0.618033988749895) % 1.0
-        r,g,b = colorsys.hsv_to_rgb(h, 0.75, 0.9)
-        return (int(b*255), int(g*255), int(r*255))
-    def _proxima_cor_familia(self):
-        """Cor nova para família: primeira cor não usada (Okabe-Ito primeiro)."""
-        usadas={}
-        for n in self.nets:
-            c=tuple(n.get('cor') or ())
-            usadas[c]=usadas.get(c,0)+1
-        for _,cor in PALETA_32:
+        cor=net.get('cor')
+        if cor:
             c=tuple(cor)
-            if usadas.get(c,0)==0: return [int(x) for x in c]
-        return [int(x) for x in PALETA_32[0][1]]
+            if not eh_cor_laranja(c):
+                return c
+            # laranja antigo: troca por cor nao-laranja e persiste
+            c=tuple(self._cor_estavel_familia(net))
+            net['cor']=[int(x) for x in c]
+            return c
+        c=tuple(self._cor_estavel_familia(net))
+        net['cor']=[int(x) for x in c]
+        return c
+
+    def _sanear_lista_nets(self,nets,usadas=None,cores_uid=None):
+        """Troca cores laranja e completa cores faltantes, sem repetir."""
+        usadas=usadas if usadas is not None else set()
+        cores_uid=cores_uid if cores_uid is not None else {}
+        for net in nets:
+            uid=net.get('uid')
+            if uid and uid in cores_uid:
+                net['cor']=list(cores_uid[uid]); continue
+            cor=tuple(net.get('cor') or ())
+            if cor and not eh_cor_laranja(cor) and cor not in usadas:
+                usadas.add(cor)
+                if uid: cores_uid[uid]=list(cor)
+                continue
+            nova=tuple(self._cor_aleatoria_familia(usadas))
+            net['cor']=[int(x) for x in nova]
+            usadas.add(nova)
+            if uid: cores_uid[uid]=list(nova)
+        return usadas,cores_uid
+
+    def _sanear_cores_familias(self):
+        """Remove laranja das familias da visao atual (migracao automatica)."""
+        self._sanear_lista_nets(self.nets)
+
+    def _sanear_cores_todas_views(self):
+        """Migra todas as visoes de uma vez (frente/verso/conector)."""
+        usadas=set(); cores_uid={}
+        self._sanear_lista_nets(self.nets,usadas,cores_uid)
+        vd_cur=self.views_store.get(self.view_atual)
+        if isinstance(vd_cur,dict):
+            vd_cur['nets']=copy.deepcopy(self.nets)
+        for view,vd in self.views_store.items():
+            if view==self.view_atual or not isinstance(vd,dict): continue
+            self._sanear_lista_nets(vd.get('nets') or [],usadas,cores_uid)
+
+    def _proxima_cor_familia(self):
+        """Cor nova de familia: aleatoria entre as ainda nao usadas."""
+        usadas={tuple(n.get('cor') or ()) for n in self.nets if n.get('cor') and not eh_cor_laranja(tuple(n['cor']))}
+        return self._cor_aleatoria_familia(usadas)
     def _rebuild_pad_to_net(self):
         self._pad_to_net={}
         for net in self.nets:

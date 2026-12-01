@@ -337,11 +337,14 @@ treinado por apenas 12 épocas — serve só para validar o fluxo).
   `GPU NVIDIA`, `GPU CUDA`)
 
 ## Cores das famílias
-- Paleta com **40 cores** (as 8 Okabe-Ito, seguras para daltonismo, vêm primeiro)
-- Família nova recebe automaticamente a primeira cor ainda não usada
+- Paleta com **32 cores** seguras, **sem laranja/dourado/terrosos** — essas faixas
+  são reservadas ao **pad manual** (laranja), para não confundir pad com/sem conexão
+- Família nova recebe uma cor **aleatória** entre as ainda não usadas (não é mais
+  sequencial); a cor fica gravada na família e não muda a cada abertura
+- Cores laranja de sessões antigas são migradas automaticamente para a nova paleta
 - Cor **semântica** ao renomear: GND/DGND/AGND = cinza, VCC/VDD = vermelho,
   5V, 3V3, 12V, VBAT, VIN, SDA, SCL, MOSI, MISO, SCK, TX, RX
-- No painel FAMÍLIAS: clique na família e escolha a cor no seletor (40 cores), "Nova cor" ou "Renomear"
+- No painel FAMÍLIAS: clique na família e escolha a cor no seletor (32 cores), "Nova cor" ou "Renomear"
 
 ## Abrir projeto direto pelo terminal
 ```bash
