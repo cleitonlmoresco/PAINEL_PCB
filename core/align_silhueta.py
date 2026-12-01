@@ -20,10 +20,12 @@ horizontalmente em relacao a frente.  O metodo combina duas informacoes:
 Retorna sempre uma matriz 3x3 em coordenadas das imagens ORIGINAIS.
 
 Uso:
-    from align_placa import mapear_frente_para_verso
-    pts_verso, info = mapear_frente_para_verso(img_frente, img_verso, pads_frente)
+    from core import align_silhueta
+    al = align_silhueta.alinhar(img_frente, img_verso)
+    pts_verso, info = align_silhueta.mapear_frente_para_verso(
+        img_frente, img_verso, pads_frente, alinhamento=al)
 
-Dependencias: numpy, opencv-python (cv2).  scipy e opcional.
+Dependencias: numpy, opencv-python (cv2).
 """
 from __future__ import annotations
 

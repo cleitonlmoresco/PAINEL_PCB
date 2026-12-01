@@ -1,5 +1,7 @@
 dist/
 build/
+dist_novo/
+build_novo/
 *.exe
 *.onnx
 *.pt

@@ -1,5 +1,10 @@
 # Gera dist\AnotadorPad.exe com PyInstaller (Windows)
 # Uso:  powershell -ExecutionPolicy Bypass -File build_exe.ps1
+#       powershell -ExecutionPolicy Bypass -File build_exe.ps1 -DistDir dist_novo -WorkDir build_novo
+param(
+  [string]$DistDir = 'dist',
+  [string]$WorkDir = 'build'
+)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -20,11 +25,14 @@ $excluir = @(
   'tensorflow','keras','transformers','numba','llvmlite'
 ) | ForEach-Object { "--exclude-module"; $_ }
 
-Write-Host "Compilando executavel..." -ForegroundColor Cyan
+Write-Host "Compilando executavel em $DistDir ..." -ForegroundColor Cyan
 py -3.11 -m PyInstaller `
   --noconfirm --clean --onefile `
   --name AnotadorPad `
   --paths . `
+  --distpath $DistDir `
+  --workpath $WorkDir `
+  --specpath $WorkDir `
   $excluir `
   --hidden-import detector_anomalias `
   --hidden-import anomalias_modulo `
@@ -37,6 +45,7 @@ py -3.11 -m PyInstaller `
   --hidden-import core.prefs `
   --hidden-import core.report `
   --hidden-import core.transform `
+  --hidden-import core.align_silhueta `
   --hidden-import core.state_manager `
   --hidden-import core.active_learning `
   --hidden-import core.kicad `
@@ -49,7 +58,7 @@ py -3.11 -m PyInstaller `
   main.py
 
 if ($LASTEXITCODE -eq 0) {
-  $exe = Join-Path $PSScriptRoot 'dist\AnotadorPad.exe'
+  $exe = Join-Path $PSScriptRoot (Join-Path $DistDir 'AnotadorPad.exe')
   $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
   Write-Host ""
   Write-Host "OK! Executavel em: $exe ($mb MB)" -ForegroundColor Green
