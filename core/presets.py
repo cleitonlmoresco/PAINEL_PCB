@@ -119,6 +119,7 @@ FORMAS_COMPONENTE = [
 CORES_STATUS={"OK":(0,200,0),"SUSP":(0,200,255),"FALHA":(0,0,220),None:(160,160,160)}
 
 DESCRICOES_BOTOES = {
+    'mais_acoes': ("MAIS ACOES", ["Mostra os botoes que nao couberam na barra", "Barra compacta = mais area para a placa", "Clique de novo para recolher", "Ctrl+K lista todos os comandos"]),
     'abrir_img': ("ABRIR IMAGEM [O]", ["Cria um projeto novo a partir de uma foto", "JPG, PNG, BMP, TIFF", "Cria pasta saida_pads_*"]),
     'abrir_proj': ("ABRIR PROJETO [L]", ["Lista os projetos de placas encontrados", "Carrega pads, medições, famílias e imagem", "Duplo clique para abrir", "Ou escolha qualquer pasta"]),
     'abrir_pasta': ("PASTA SAÍDA [K]", ["Abre pasta no Explorer", "CSV + PNG numerado"]),

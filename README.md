@@ -2,22 +2,40 @@
 
 Projeto dividido para facilitar manutenção e Git.
 
-## Interface v11.7 (barra de ferramentas profissional)
+## Interface v12 (barra contextual compacta)
+
+O objetivo da v12 é **dar mais espaço para a placa** e deixar cada botão no
+contexto da ferramenta em uso:
+
+- **Barra em uma linha (~120 px de altura, antes ~300 px)**: mostra no máximo
+  3 grupos, sempre os mais úteis para o modo ativo:
+  - NAVEGAR/ANOTAR: FAMÍLIA, PAD, MEDIÇÃO
+  - MEDIR: MEDIÇÃO, PAD, FAMÍLIA
+  - CONECTAR/DESCONECTAR: VÍNCULO (manual/auto), FAMÍLIA, PAD
+  - CALIBRAR: DETECÇÃO, VISÃO, FILTROS
+- **Mais >>** abre o restante (COMPONENTES, AVANÇADO, PLUGINS...) e **Menos <<**
+  recolhe. Tudo continua acessível pelo **Ctrl+K** (paleta de comandos).
+- **Diff frente x verso** virou um modo de tela cheia com barra própria
+  (Lado a lado / Sobreposto / Recalcular / Salvar PNG / Fechar [Esc]);
+  o canvas fica somente leitura e o rail é escondido.
+- **Diff estrutural**: o comparador alinha as fotos pela silhueta da placa
+  (cache por par de imagens) e marca as **bordas que existem de um lado e não
+  do outro** — cor/iluminação da placa não contam como diferença.
+  O fundo da bancada é ignorado pela máscara da placa.
+- **Painel direito em cartões** (inspetor, editor de pad, componentes, famílias)
+- **Zoom flutuante** no canto inferior direito (`-  100%  +`; clique no % = fit)
+- **Dica contextual** na linha das abas explica o modo ativo
+- **Dicas rápidas**: tooltip em ~0,45 s ao passar o mouse
+- Atalhos continuam ativos mesmo sem aparecer no rótulo (mostrados no tooltip)
+
+## Interface v11.7 (histórico)
 - **Rail vertical de ferramentas** à esquerda (como Photoshop/Affinity): Navegar,
   Medir, Adicionar, Remover, Conectar, Desconectar, Anotar, Pino, GND e Componente,
   com estado ativo, agrupamento e tooltip
-- **Barra de opções contextual** no topo: detecção, componentes, pad, visão, filtros
-  e placa — cada bloco com legenda
 - **Ações globais** na barra superior: Abrir, Projeto, Pasta, Salvar, Desfazer, Refazer, GPU, Menu
-- **Dica contextual** na linha das abas explica o modo ativo
 - **Área da imagem maior**: ferramentas saíram da barra e foram para o rail
 - **Funções importantes visíveis**: Exemplo, Tiles, Vincular, Foto da visão,
   Datasheet, Auto pino 1, Reconhecer, Editar/Duplicar/Isolar, Camadas e Famílias
-- **Dicas rápidas**: tooltip em ~0,45 s ao passar o mouse
-- **Zoom flutuante** no canto inferior direito (`-  100%  +`; clique no % = fit)
-- **Painel direito em cartões** (inspetor, editor de pad, componentes, famílias)
-- **Menu lateral** com seções recolhíveis e botões grandes
-- Atalhos continuam ativos mesmo sem aparecer no rótulo (mostrados no tooltip)
 
 ## Estrutura
 ```
@@ -490,12 +508,17 @@ O app suporta até 3 visões por projeto: **Frente**, **Verso** e **Conector**.
 Útil para encontrar pads ausentes, desalinhados ou oxidados entre as faces.
 
 1. Cadastre imagem em **Frente** e **Verso** (tecla `6`).
-2. Clique em **Diff frente x verso** (grupo `DIFF` na barra).
-3. Escolha **Lado a lado** ou **Sobreposto**.
-4. Clique em **Recalcular** para executar o alinhamento (ORB+RANSAC) e gerar o heatmap.
-5. Ajuste o **limiar de diferença** se necessário.
+2. Clique em **Diff frente x verso** (grupo `DIFF` da barra, ou `Ctrl+K`).
+3. A barra muda para o modo DIFF: **Lado a lado**, **Sobreposto**,
+   **Recalcular**, **Salvar PNG** e **Fechar [Esc]**.
+4. O alinhamento é feito pela **silhueta da placa** (não por ORB): a primeira
+   execução leva ~1 min e fica em cache; as seguintes são instantâneas.
+5. O percentual é **estrutural** (bordas de um lado sem par no outro), com o
+   fundo da bancada ignorado pela máscara da placa.
 
-O resultado mostra qual percentual da placa difere entre as faces e destaca os pads diferentes.
+O resultado mostra o percentual da placa que difere entre as faces e destaca em
+vermelho onde há estrutura de um lado sem correspondência no outro. Os pads das
+duas faces aparecem sobrepostos no referencial da frente.
 
 ---
 

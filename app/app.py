@@ -229,6 +229,14 @@ class AppV101:
         # cache do alinhamento por silhueta (frente->verso) e job em segundo plano
         self._align_silhueta_cache={}
         self._align_job=None
+        # barra contextual: uma linha + botao "Mais >>" (v12)
+        self._toolbar_expandido=False
+        self._last_toolbar_key=None
+        self.toolbar_overflow=[]
+        # diff viewer: calculo em segundo plano + cache do desenho
+        self._diff_job=None
+        self._diff_cache=None
+        self._diff_cache_key=None
         self.view_atual='frente'
         self.views_disponiveis=[('frente','FRENTE','3'),('verso','VERSO','4'),('conector','CONECTOR','5')]
         self._thumbs={}
@@ -417,28 +425,64 @@ class AppV101:
         w=int((len(label)*6.8+28)*self.font_scale)
         return w+10 if kind=='success' else w
 
-    def _layout_grupos(self,grupos,y0=64,limpar=True):
-        """v11.6: barra agrupada por contexto - cada grupo tem legenda visivel.
+    def _layout_grupos(self,grupos,y0=64,limpar=True,overflow=True,max_grupos=0):
+        """Barra agrupada por contexto, em UMA linha (v12).
 
-        limpar=False permite anexar grupos (ex.: PLUGINS) sem apagar os
-        grupos principais da barra contextual.
+        Mostra no maximo ``max_grupos`` grupos (0 = todos os que couberem);
+        o restante vai para o botao "Mais >>" (que expande a barra).
+        limpar=False permite anexar grupos (ex.: PLUGINS).
         """
         if limpar:
-            self.toolbar_groups=[]; self.botoes_toolbar=[]; self.botoes_filtro=[]
-        x=8; y=y0; cap_h=13; bnt_h=26; pad=6; gap=7; interno=5
+            self.toolbar_groups=[]; self.botoes_toolbar=[]; self.botoes_filtro=[]; self.toolbar_overflow=[]
+        cap_h=13; bnt_h=26; pad=6; gap=7; interno=5
+        gh=cap_h+4+bnt_h+pad-3
         max_x=self.left_w-8
+        expandido=bool(getattr(self,'_toolbar_expandido',False))
+        w_mais=self._largura_botao("Mais >>",'action')
+        medidas=[]
         for titulo,defs in grupos:
-            gx_w=sum(self._largura_botao(l,kd)+(0 if i==0 else interno) for i,(l,k,kd) in enumerate(defs))+2*pad
-            if x+gx_w>max_x and x>8:
-                x=8; y+=cap_h+4+bnt_h+pad+gap
-            gh=cap_h+4+bnt_h+pad-3
-            self.toolbar_groups.append((titulo,(x,y,gx_w,gh)))
+            if not defs: continue
+            gw=sum(self._largura_botao(l,kd)+(0 if i==0 else interno) for i,(l,k,kd) in enumerate(defs))+2*pad
+            medidas.append([titulo,defs,gw])
+        # compacta: so os grupos que cabem na primeira linha ficam visiveis
+        if overflow and not expandido:
+            limite=max_x-w_mais-gap
+            visiveis=[]; ocultos=[]; xx=8
+            for item in medidas:
+                if max_grupos and len(visiveis)>=max_grupos:
+                    ocultos.append((item[0],item[1])); continue
+                if xx+item[2]>limite:
+                    ocultos.append((item[0],item[1])); continue
+                visiveis.append(item); xx+=item[2]+gap
+            medidas=visiveis
+            self.toolbar_overflow=ocultos
+        x=8; y=y0
+        for titulo,defs,gw in medidas:
+            if x+gw>max_x and x>8:
+                x=8; y+=gh+gap
+            self.toolbar_groups.append((titulo,(x,y,gw,gh)))
             bx=x+pad; by=y+cap_h+4
             for label,key,kind in defs:
                 w=self._largura_botao(label,kind)
                 self.botoes_toolbar.append(ButtonV5(bx,by,w,bnt_h,label,key,kind))
                 bx+=w+interno
-            x+=gx_w+gap
+            x+=gw+gap
+        if expandido and overflow:
+            # botao para recolher: canto direito da ultima linha (ou nova linha)
+            bx=max_x-w_mais
+            if x>bx:
+                y+=gh+gap
+            if y==y0 and not medidas:
+                bx=8
+            self.toolbar_groups.append(("MAIS",(bx-pad,y,w_mais+2*pad,gh)))
+            self.botoes_toolbar.append(ButtonV5(bx,y+cap_h+4,w_mais,bnt_h,"Menos <<",'mais_acoes','action'))
+            x=bx+w_mais
+        elif self.toolbar_overflow:
+            # botao para expandir todos os comandos
+            bx=max_x-w_mais
+            self.toolbar_groups.append(("MAIS",(bx-pad,y,w_mais+2*pad,gh)))
+            self.botoes_toolbar.append(ButtonV5(bx,y+cap_h+4,w_mais,bnt_h,"Mais >>",'mais_acoes','action'))
+            x=bx+w_mais
         self._toolbar_bottom=y+cap_h+4+bnt_h+pad+8
 
     def _hint_modo(self):
@@ -474,6 +518,7 @@ class AppV101:
     def _layout_rail(self):
         """Rail vertical de ferramentas (estilo Photoshop/Affinity)."""
         self.rail_btns=[]
+        if self.modo_diff: return
         x=5; w=max(44,self._cx0()-10); h=36; gap=2; grupo_gap=5
         y=self._toolbar_h()+10
         for grupo in self._rail_grupos():
@@ -493,6 +538,7 @@ class AppV101:
         x0=self._cx0(); top=self._toolbar_h()
         cv2.rectangle(canvas,(0,top),(x0,self.view_h-36),THEME['panel_toolbar'],-1)
         cv2.line(canvas,(x0,top),(x0,self.view_h-36),THEME['border'],1)
+        if self.modo_diff: return
         for b in getattr(self,'rail_btns',[]):
             key,icon,label=b['key'],b['icon'],b['label']; rx,ry,rw,rh=b['rect']
             modo=self._MODO_DA_RAIL.get(key)
@@ -510,32 +556,41 @@ class AppV101:
             cv2.putText(canvas,label,(rx+(rw-lw)//2,ry+28),cv2.FONT_HERSHEY_SIMPLEX,0.19,fg,1,cv2.LINE_AA)
 
     def _rebuild_toolbar(self):
-        if self._last_tab==self.tab and self.botoes_toolbar: return
+        chave=(self.tab,self.modo_diff,self.mode,getattr(self,'_toolbar_expandido',False),self.left_w,self.view_w)
+        if getattr(self,'_last_toolbar_key',None)==chave and self.botoes_toolbar: return
+        self._last_toolbar_key=chave
         self._last_tab=self.tab
-        if self.tab=='calibrar':
+        if self.modo_diff:
             grupos=[
-                ("DETECCAO",[("Detectar",'detectar','success'),("Smart",'detectar_smart','toggle'),("IA ONNX",'modo_detector_ia','toggle'),("Exemplo",'detectar_exemplo','action'),("Tiles",'detectar_tiles','action'),("Reset",'reset','danger')]),
-                ("VISAO",[("Mascara",'mascara','toggle'),("IDs",'toggle_ids','toggle'),("Fit",'fit','default'),("Vincular",'vincular_views','action'),("Vinc. manual",'vincular_manual','action'),("Foto da visao",'view_img','action')]),
-                ("FILTROS",[("Todos",'f_todos','filter'),("Auto",'f_auto','filter'),("Manual",'f_manual','filter'),("Buscar",'buscar','action')]),
+                ("DIFF FRENTE x VERSO",[("Lado a lado",'diff_lado_a_lado','toggle'),("Sobreposto",'diff_sobreposto','toggle'),("Recalcular",'diff_recalcular','action'),("Salvar PNG",'diff_salvar','action'),("Fechar [Esc]",'modo_diff','danger')]),
             ]
+        elif self.tab=='calibrar':
+            det=("DETECCAO",[("Detectar",'detectar','success'),("Smart",'detectar_smart','toggle'),("Reset",'reset','danger')])
+            vis=("VISAO",[("Mascara",'mascara','toggle'),("IDs",'toggle_ids','toggle'),("Fit",'fit','default'),("Vincular",'vincular_views','action'),("Vinc. manual",'vincular_manual','action')])
+            fil=("FILTROS",[("Todos",'f_todos','filter'),("Auto",'f_auto','filter'),("Manual",'f_manual','filter'),("Buscar",'buscar','action')])
+            avc=("AVANCADO",[("IA ONNX",'modo_detector_ia','toggle'),("Exemplo",'detectar_exemplo','action'),("Tiles",'detectar_tiles','action'),("Foto da visao",'view_img','action')])
+            grupos=[det,vis,fil,avc]
         else:
-            grupos=[
-                ("COMPONENTES",[("Datasheet",'comp_datasheet','action'),("Auto pino 1",'comp_auto_pino1','action'),("Reconhecer",'comp_reconhecer','action'),("Numerar",'pin_numerar','action')]),
-                ("PAD",[("Editar",'editar','action'),("Duplicar",'duplicar','action'),("Isolar",'isolar','action')]),
-                ("ACTIVE LEARNING",[("Validar AL",'modo_al_validar','action'),("Pseudo-Label",'al_pseudo','action'),("Treinar LoRA",'al_train','action')]),
-                ("VISAO",[("Familias",'familias','toggle'),("Camadas",'camadas','toggle'),("IDs",'toggle_ids','toggle'),("Mira",'toggle_mira','toggle')]),
-                ("FILTROS",[("Todos",'f_todos','filter'),("OK",'f_ok','filter'),("SUSP",'f_susp','filter'),("FALHA",'f_falha','filter'),("Sem medir",'f_vazio','filter'),("Buscar",'buscar','action')]),
-                ("PLACA",[("LIG/DESL",'toggle_estado','toggle')]),
-                ("PCB",[("KiCad",'export_kicad','success'),("Gerber",'export_gerber','success'),("Importar",'import_pcb','action')]),
-                ("DIFF",[("Diff frente x verso",'modo_diff','toggle'),("Lado a lado",'diff_lado_a_lado','toggle'),("Sobreposto",'diff_sobreposto','toggle'),("Recalcular",'diff_recalcular','action')]),
-            ]
-        self._layout_grupos(grupos)
-        # --- Botoes de plugins (M1) ---
+            pad=("PAD",[("Editar",'editar','action'),("Duplicar",'duplicar','action'),("Isolar",'isolar','action')])
+            fam=("FAMILIA",[("Familias",'familias','toggle')])
+            med=("MEDICAO",[("Todos",'f_todos','filter'),("OK",'f_ok','filter'),("SUSP",'f_susp','filter'),("FALHA",'f_falha','filter'),("Buscar",'buscar','action')])
+            vis=("VISAO",[("IDs",'toggle_ids','toggle'),("Mira",'toggle_mira','toggle')])
+            dif=("DIFF",[("Diff frente x verso",'modo_diff','toggle')])
+            comp=("COMPONENTES",[("Datasheet",'comp_datasheet','action'),("Reconhecer",'comp_reconhecer','action'),("Numerar",'pin_numerar','action'),("Auto pino 1",'comp_auto_pino1','action')])
+            avc=("AVANCADO",[("Camadas",'camadas','toggle'),("Sem medir",'f_vazio','filter'),("Validar AL",'modo_al_validar','action'),("Pseudo-Label",'al_pseudo','action'),("Treinar LoRA",'al_train','action'),("LIG/DESL",'toggle_estado','toggle'),("KiCad",'export_kicad','success'),("Gerber",'export_gerber','success'),("Importar",'import_pcb','action')])
+            vinc=("VINCULO",[("Vinc. manual",'vincular_manual','action'),("Vincular auto",'vincular_views','action')])
+            if self.mode in ('conectar','desconectar'):
+                grupos=[vinc,fam,pad,med,vis,dif,comp,avc]
+            elif self.mode=='medir':
+                grupos=[med,pad,fam,vinc,vis,dif,comp,avc]
+            elif self.mode in ('adicionar','mover','remover'):
+                grupos=[pad,med,fam,vinc,vis,dif,comp,avc]
+            else:
+                grupos=[fam,pad,med,vinc,vis,dif,comp,avc]
         botoes_plugin = self.plugin_mgr.botoes_toolbar()
-        if botoes_plugin:
-            # Agrupa botoes de plugin num grupo proprio na toolbar
-            grupos_plugin=[("PLUGINS",[(b['label'],b['key'],b.get('kind','action')) for b in botoes_plugin])]
-            self._layout_grupos(grupos_plugin,y0=self._toolbar_bottom+8,limpar=False)
+        if botoes_plugin and not self.modo_diff:
+            grupos.append(("PLUGINS",[(b['label'],b['key'],b.get('kind','action')) for b in botoes_plugin]))
+        self._layout_grupos(grupos,max_grupos=3)
 
     # TOOLTIP
     def _get_tooltip_at(self, mx, my):
@@ -661,7 +716,7 @@ class AppV101:
         reject=PRESETS_BANCADA_V84.get(self.preset_selected_key,{}).get('reject_vias',True)
         return {"scale":self.sliders[0].val/100.0,"brilho_min":int(self.sliders[1].val),"brilho_max":int(self.sliders[2].val),"sat_max":int(self.sliders[3].val),"area_min":int(self.sliders[4].val),"area_max":int(self.sliders[5].val),"nms_dist":int(self.sliders[6].val),"reject_vias":reject}
     def _invalidar_cache_visiveis(self): self._cache_visiveis_dirty=True; self._cache_linhas_dirty=True
-    def _marcar_dirty(self): self.dirty=True; self._invalidar_cache_visiveis()
+    def _marcar_dirty(self): self.dirty=True; self._invalidar_cache_visiveis(); self._diff_cache=None; self._diff_cache_key=None
     def _flash(self,msg,cor=(0,180,255),dur=1.5): self._flash_msg=msg; self._flash_cor=cor; self._flash_until=time.time()+dur
     def _trocar_aba(self,nova): self.tab=nova; self.botoes_tab[0].ativo=(nova=='calibrar'); self.botoes_tab[1].ativo=(nova=='anotar'); self._ir_para_navegar(); self._rebuild_toolbar(); self.right_mode='calib' if nova=='calibrar' else 'inspetor'; self._invalidar_cache_visiveis()
     def _ir_para_navegar(self):
@@ -675,7 +730,11 @@ class AppV101:
         self.tooltip="NAVEGAR"; self.tooltip_shown=False; self.tooltip_target=None
     def _reset_zoom_fit(self):
         self.zoom=1.0
+        area_h=max(80,self.view_h-40-self._toolbar_h()-8)
+        area_w=max(80,self._canvas_w()-20)
+        self.base_scale=max(0.02,min(area_h/max(1,self.h0),area_w/max(1,self.w0)))
         self._centrar_imagem()
+        self._invalidar_cache_visiveis()
     def _acao_zoom(self,key):
         """Botoes flutuantes de zoom (estilo visualizador de fotos)."""
         if key=='fit':
@@ -992,11 +1051,7 @@ class AppV101:
         self._flash(f"Imagem carregada: {os.path.basename(path)}",cor=(0,200,255),dur=2.0); self._marcar_dirty()
     def _recalc_view(self):
         """Reajusta zoom/pan para o enquadramento inicial da imagem atual."""
-        self.zoom=1.0
-        self.base_scale=min((self.view_h-160)/max(1,self.h0),self._canvas_w()/max(1,self.w0))
-        self.base_scale=max(0.05,self.base_scale)
-        self._centrar_imagem()
-        self._invalidar_cache_visiveis()
+        self._reset_zoom_fit()
 
     def _centrar_imagem(self):
         """Centraliza a placa na area de desenho (margens iguais)."""
@@ -1904,6 +1959,15 @@ class AppV101:
             ("Alternar GPU [J]", 'toggle_gpu'),
             ("Centralizar / Fit [0]", 'fit'),
             ("Alternar máscara [H]", 'mascara'),
+            ("Diff frente x verso (on/off)", 'modo_diff'),
+            ("Diff: lado a lado", 'diff_lado_a_lado'),
+            ("Diff: sobreposto", 'diff_sobreposto'),
+            ("Diff: recalcular alinhamento", 'diff_recalcular'),
+            ("Diff: salvar PNG", 'diff_salvar'),
+            ("Validar com Active Learning", 'modo_al_validar'),
+            ("Gerar pseudo-labels (Active Learning)", 'al_pseudo'),
+            ("Treinar LoRA (Active Learning)", 'al_train'),
+            ("Mostrar/ocultar botoes extras da barra", 'mais_acoes'),
             ("Recuperar última sessão salva", 'recuperar_ultimo'),
         ]
         for p in (self.prefs.get('recentes') or [])[:4]:
@@ -2164,70 +2228,170 @@ class AppV101:
             self._flash("Diff precisa de 2 visões com imagem (ex: frente + verso). Use [6] Foto da Visão.",cor=(255,180,0),dur=4.0)
             return
         self.modo_diff=not self.modo_diff
+        self._diff_cache=None; self._diff_cache_key=None
+        self.diff_precisa_recalcular=True
+        self._rebuild_toolbar()
         if self.modo_diff:
             self.right_mode='menu'  # fecha painéis laterais para focar no canvas
             self._recalcular_diff()
-            self._flash("DIFF ligado: comparando frente x verso",cor=(0,220,120),dur=3.0)
+            self._flash("DIFF ligado: use Lado a lado / Sobreposto na barra",cor=(0,220,120),dur=3.0)
         else:
+            self._diff_job=None
             self._flash("DIFF desligado",cor=(160,160,170),dur=2.0)
 
     def _toggle_diff_lado_a_lado(self):
         self.diff_side_by_side=True
-        self.diff_precisa_recalcular=False
+        self._diff_cache=None; self._diff_cache_key=None
         self._flash("Diff: lado a lado",cor=(0,200,255),dur=2.0)
 
     def _toggle_diff_sobreposto(self):
         self.diff_side_by_side=False
-        self.diff_precisa_recalcular=False
+        self._diff_cache=None; self._diff_cache_key=None
         self._flash("Diff: sobreposto",cor=(0,200,255),dur=2.0)
 
+    def _diff_align_silhueta(self,img_a,img_b):
+        """Alinha alvo->ref com a silhueta. Retorna (img_b deformada, mascara, espelhado)."""
+        ref,alvo=self.diff_view_ref,self.diff_view_alvo
+        if {ref,alvo}!={'frente','verso'}:
+            return None,None,None
+        chave=self._chave_align('frente','verso')
+        al=self._align_silhueta_cache.get(chave)
+        if al is None:
+            img_f=img_a if ref=='frente' else img_b
+            img_v=img_b if ref=='frente' else img_a
+            try:
+                al=align_silhueta.alinhar(img_f,img_v)
+            except Exception:
+                return None,None,None
+            self._align_silhueta_cache[chave]=al
+        H_ba=np.linalg.inv(al.H) if ref=='frente' else np.asarray(al.H,dtype=float)
+        h,w=img_a.shape[:2]
+        b=cv2.warpPerspective(img_b,H_ba,(w,h))
+        mask=None
+        if ref=='frente' and getattr(al,'mascara_frente',None) is not None:
+            mask=cv2.resize(al.mascara_frente,(w,h),interpolation=cv2.INTER_NEAREST)
+        return b,mask,bool(al.espelhado==-1)
+
     def _recalcular_diff(self):
-        """Recalcula o diff entre a visão de referência e a alvo."""
+        """Calcula o diff em segundo plano (ORB e, se falhar, silhueta)."""
         if not self._tem_duas_visoes_com_imagem():
             self._flash("Diff: defina imagem em 2 visões antes",cor=(255,180,0),dur=3.0); return
-        img_a, _ = self._carregar_imagem_view(self.diff_view_ref)
-        img_b, _ = self._carregar_imagem_view(self.diff_view_alvo)
+        if self._diff_job is not None and not self._diff_job.get('done'):
+            self._flash("Diff: calculo ja em andamento - aguarde",cor=(0,200,255),dur=2.5); return
+        img_a,_ = self._carregar_imagem_view(self.diff_view_ref)
+        img_b,_ = self._carregar_imagem_view(self.diff_view_alvo)
         if img_a is None or img_b is None:
             self._flash("Diff: não foi possível carregar as imagens",cor=(255,0,0),dur=3.0); return
+        job={'done':False,'result':None,'error':None}
+        def _trabalho(job=job,img_a=img_a,img_b=img_b):
+            try:
+                # frente x verso: silhueta primeiro (ORB nao e confiavel entre lados)
+                b_alinhada=None; mascara_placa=None; esp_sil=None
+                if {self.diff_view_ref,self.diff_view_alvo}=={'frente','verso'}:
+                    b_alinhada,mascara_placa,esp_sil=self._diff_align_silhueta(img_a,img_b)
+                if b_alinhada is not None:
+                    score=50; espelhado=bool(esp_sil)
+                else:
+                    H,esp,score=transform_lib.alinhar_melhor(img_a,img_b)
+                    if H is None:
+                        raise RuntimeError('alinhamento falhou (silhueta e ORB)')
+                    espelhado=bool(esp)
+                job['result']=diff_lib.calcular_diff(
+                    img_a,img_b,threshold=self.diff_threshold,
+                    escala_mm_por_px=self.mm_por_px,
+                    b_alinhada=b_alinhada,score=score,
+                    mascara_placa=mascara_placa,
+                    metodo='bordas',
+                    espelhado=espelhado)
+            except Exception as e:
+                job['error']=e
+            finally:
+                job['done']=True
+        threading.Thread(target=_trabalho,daemon=True).start()
+        self._diff_job=job
+        self._flash("Calculando diff... (~1 min se precisar alinhar pela silhueta)",cor=(0,200,255),dur=4.0)
+
+    def _verificar_diff_job(self):
+        job=self._diff_job
+        if job is None or not job.get('done'): return
+        self._diff_job=None
+        if job.get('error') is not None:
+            self._flash(f"Diff: falha ao calcular ({job['error']})",cor=(255,0,0),dur=5.0); return
+        self.diff_result=job.get('result')
+        self.diff_precisa_recalcular=False
+        self._diff_cache=None; self._diff_cache_key=None
+        r=self.diff_result
+        if r is not None:
+            self._flash(f"Diff pronto: {r.pct_diff:.1f}% diferente ({'estrutura' if getattr(r,'metodo','')=='bordas' else 'pixels'}) | alinhamento {getattr(r,'metodo_align','orb')}",cor=(0,220,120),dur=4.5)
+
+    def _pads_no_frame_ref(self,pads,ref):
+        """Leva pads da visao oposta para o referencial de ``ref`` (silhueta)."""
+        if not pads: return pads
+        al=self._align_silhueta_cache.get(self._chave_align('frente','verso'))
+        if al is None: return pads
         try:
-            self.diff_result=diff_lib.calcular_diff(img_a, img_b, threshold=self.diff_threshold,
-                                                    escala_mm_por_px=self.mm_por_px)
-            self.diff_precisa_recalcular=False
-            r=self.diff_result
-            self._flash(f"Diff calculado: {r.pct_diff:.1f}% diferente | inliers: {r.score} | espelhado: {'sim' if r.espelhado else 'não'}",cor=(0,220,120),dur=4.0)
-        except Exception as e:
-            self._flash(f"Diff: falha ao calcular ({e})",cor=(255,0,0),dur=3.5)
+            H=np.linalg.inv(np.asarray(al.H,dtype=float)) if ref=='frente' else np.asarray(al.H,dtype=float)
+            pts=np.array([[[float(p.get('cx',p.get('x',0))),float(p.get('cy',p.get('y',0)))]] for p in pads],dtype=np.float32)
+            out=cv2.perspectiveTransform(pts.reshape(-1,1,2),H).reshape(-1,2)
+        except Exception:
+            return pads
+        novos=[]
+        for p,(px,py) in zip(pads,out):
+            q=dict(p); q['cx']=float(px); q['cy']=float(py); novos.append(q)
+        return novos
 
     def _render_diff(self, canvas):
         """Desenha o diff viewer no canvas (substitui a imagem simples)."""
-        if self.diff_precisa_recalcular or self.diff_result is None:
-            self._recalcular_diff()
         res=self.diff_result
         if res is None:
+            if not (self._diff_job is not None and not self._diff_job.get('done')):
+                self._recalcular_diff()
+            self._texto_central(canvas,"Calculando diff... (aguarde)")
             return
-        pads_a=self._obter_pads_view(self.diff_view_ref)
-        pads_b=self._obter_pads_view(self.diff_view_alvo)
-        w_max=self._canvas_w()-40
-        if self.diff_side_by_side:
-            img_diff=diff_lib.desenhar_diff_lado_a_lado(res, pads_a, pads_b, w_max=w_max)
-        else:
-            img_diff=diff_lib.desenhar_diff_sobreposto(res, pads_a, pads_b, alpha=self.diff_alpha, w_max=w_max)
-        # Centraliza o diff no canvas (área de desenho, abaixo da toolbar)
-        canvas_w=self._canvas_w()
-        canvas_h=self.view_h-40
+        w_max=max(320,self._canvas_w()-40)
+        chave=(id(res),self.diff_side_by_side,w_max)
+        if self._diff_cache is None or self._diff_cache_key!=chave:
+            pads_a=self._obter_pads_view(self.diff_view_ref)
+            pads_b=self._pads_no_frame_ref(self._obter_pads_view(self.diff_view_alvo),self.diff_view_ref)
+            if self.diff_side_by_side:
+                img_diff=diff_lib.desenhar_diff_lado_a_lado(res, pads_a, pads_b, w_max=w_max)
+            else:
+                img_diff=diff_lib.desenhar_diff_sobreposto(res, pads_a, pads_b, alpha=self.diff_alpha, w_max=w_max)
+            self._diff_cache=img_diff; self._diff_cache_key=chave
+        img_diff=self._diff_cache
+        # area util: abaixo da toolbar e a direita do rail, com margem p/ legenda
+        topo=self._toolbar_h()+8
+        canvas_w=max(160,self._canvas_w()-16)
+        canvas_h=max(120,self.view_h-topo-56)
         dh, dw = img_diff.shape[:2]
         escala=min(canvas_w/dw, canvas_h/dh, 1.0)
         nw, nh=max(1,int(dw*escala)), max(1,int(dh*escala))
-        pequena=cv2.resize(img_diff,(nw,nh),interpolation=cv2.INTER_AREA)
-        x0=(canvas_w-nw)//2+self._cx0()
-        y0=(canvas_h-nh)//2+40
-        if 0<=y0 and y0+nh<=self.view_h and 0<=x0 and x0+nw<=self.view_w:
+        pequena=img_diff if (nw,nh)==(dw,dh) else cv2.resize(img_diff,(nw,nh),interpolation=cv2.INTER_AREA)
+        x0=max(self._cx0()+4,(self._canvas_w()-nw)//2+self._cx0())
+        y0=topo+max(0,(canvas_h-nh)//2)
+        if y0+nh<=self.view_h-40 and x0+nw<=self.left_w:
             canvas[y0:y0+nh, x0:x0+nw]=pequena
-            # barra de status do diff
-            txt=f"DIFF {self.diff_view_ref.upper()} vs {self.diff_view_alvo.upper()} | {res.pct_diff:.1f}% diferente | inliers {res.score} | limiar {self.diff_threshold}"
-            cv2.putText(canvas,_ascii(txt),(self._cx0()+8, y0+nh+20),cv2.FONT_HERSHEY_SIMPLEX,0.4,(0,255,255),1,cv2.LINE_AA)
+            txt=f"DIFF {self.diff_view_ref.upper()} vs {self.diff_view_alvo.upper()} | {res.pct_diff:.1f}% diferente ({'estrutura' if getattr(res,'metodo','')=='bordas' else 'pixels'}) | alinhamento {getattr(res,'metodo_align','orb')}"
+            cv2.putText(canvas,_ascii(txt),(self._cx0()+8, min(self.view_h-44,y0+nh+18)),cv2.FONT_HERSHEY_SIMPLEX,0.4,(0,255,255),1,cv2.LINE_AA)
         else:
             self._flash("Diff: canvas muito pequeno para exibir",cor=(255,180,0),dur=2.5)
+
+    def _texto_central(self,canvas,txt):
+        (tw,th),_=cv2.getTextSize(_ascii(txt),cv2.FONT_HERSHEY_SIMPLEX,0.6,2)
+        x=self._cx0()+(self._canvas_w()-tw)//2
+        y=(self._toolbar_h()+self.view_h)//2
+        cv2.putText(canvas,_ascii(txt),(x,y),cv2.FONT_HERSHEY_SIMPLEX,0.6,(0,180,230),2,cv2.LINE_AA)
+
+    def _salvar_diff_png(self):
+        if self._diff_cache is None or self.diff_result is None:
+            self._flash("Diff: calcule antes de salvar",cor=(255,180,0),dur=3.0); return
+        nome='diff_frente_verso_' + ('lado_a_lado' if self.diff_side_by_side else 'sobreposto') + '.png'
+        caminho=os.path.join(self.out_dir,nome)
+        try:
+            imwrite_u(caminho,self._diff_cache)
+            self._flash(f"Diff salvo: {nome}",cor=(0,220,120),dur=3.5)
+        except Exception as e:
+            self._flash(f"Diff: falha ao salvar ({e})",cor=(255,0,0),dur=3.5)
 
     def _atualizar_estado_botoes_diff(self):
         """Marca os botões DIFF ativos de acordo com o estado atual."""
@@ -3854,6 +4018,10 @@ class AppV101:
 
     def _on_mouse(self,event,x,y,flags,param):
         self.mouse_x=x; self.mouse_y=y
+        # MODO DIFF: canvas e somente leitura (nao cria/edita pads por engano)
+        if (self.modo_diff and event!=cv2.EVENT_MOUSEMOVE and
+                self._cx0()<=x<self.left_w and self._toolbar_h()<=y<self.view_h-36):
+            return
         # Menus contextuais: tratados antes de qualquer outra acao
         menus=[getattr(self,'context_menu_pad',None),getattr(self,'context_menu_comp',None),
                getattr(self,'context_menu_familia',None),getattr(self,'context_menu_anot',None)]
@@ -4381,6 +4549,15 @@ class AppV101:
         for s in self.sliders: s.dragging=False
         for s in self.edit_sliders: s.dragging=False
         if key=='modo_comp': self.mode='componente'; self.right_mode='componentes'; self._flash(f"Modo Comp: {self.comp_forma_atual} - arraste para criar", cor=(80,140,255), dur=3.0)
+        elif key=='mais_acoes':
+            self._toolbar_expandido=not getattr(self,'_toolbar_expandido',False)
+            self._rebuild_toolbar()
+            if self._toolbar_expandido:
+                n=sum(len(d) for _t,d in getattr(self,'toolbar_overflow',[]))
+                self._flash(f"Barra completa: {n} comandos extras visiveis",cor=(0,200,255),dur=2.5)
+            else:
+                self._flash("Barra compacta (Ctrl+K abre todos os comandos)",cor=(0,200,255),dur=2.5)
+            return
         elif key=='abrir_img': self._abrir_imagem_dialog()
         elif key=='abrir_proj': self._abrir_projeto_dialog()
         elif key=='abrir_pasta': self._abrir_pasta_saida()
@@ -4398,6 +4575,9 @@ class AppV101:
         elif key=='import_pcb': self._importar_pcb()
         elif key=='modo_diff': self._toggle_diff()
         elif key=='diff_lado_a_lado': self._toggle_diff_lado_a_lado()
+        elif key=='diff_sobreposto': self._toggle_diff_sobreposto()
+        elif key=='diff_recalcular': self.diff_precisa_recalcular=True; self._diff_cache=None; self._diff_cache_key=None; self._recalcular_diff()
+        elif key=='diff_salvar': self._salvar_diff_png()
         elif key=='diff_sobreposto': self._toggle_diff_sobreposto()
         elif key=='diff_recalcular': self._recalcular_diff()
         # --- Botoes de plugins (M1) ---
@@ -4673,6 +4853,9 @@ class AppV101:
             cv2.putText(canvas,_ascii(titulo),(gx+8,gy+12),cv2.FONT_HERSHEY_SIMPLEX,0.24,THEME['text_dim'],1,cv2.LINE_AA)
         for b in self.botoes_toolbar+self.botoes_filtro:
             b.ativo=False
+            if b.key=='modo_diff': b.ativo=self.modo_diff
+            if b.key=='diff_lado_a_lado': b.ativo=self.diff_side_by_side
+            if b.key=='diff_sobreposto': b.ativo=not self.diff_side_by_side
             if b.key=='detectar_smart': b.ativo=(self.detector_modo=='smart')
             if b.key=='modo_detector_ia': b.ativo=(self.detector_modo=='ia')
             if b.key=='modo_comp' and self.mode=='componente': b.ativo=True
@@ -4706,8 +4889,9 @@ class AppV101:
         oy_off=self._oy_off()
         ox0=max(0,int(-self.pan_x/(self.base_scale*self.zoom))); oy0=max(0,int(-self.pan_y/(self.base_scale*self.zoom))); ox1=min(self.w0,int((self._canvas_w()-self.pan_x)/(self.base_scale*self.zoom))+1); oy1=min(self.h0,int((self.view_h-40-oy_off-self.pan_y)/(self.base_scale*self.zoom))+1)
         # -------------------- MODO DIFF (frente x verso) --------------------
-        if self.modo_diff and self.diff_result is not None:
-            self._render_diff(canvas)
+        # desenhado no final (_render_diff), por cima dos overlays de pads
+        if self.modo_diff:
+            pass
         elif ox1>ox0 and oy1>oy0:
             crop=self.img[oy0:oy1,ox0:ox1]; tw=int((ox1-ox0)*self.base_scale*self.zoom); th=int((oy1-oy0)*self.base_scale*self.zoom)
             if tw>0 and th>0:
@@ -4887,6 +5071,10 @@ class AppV101:
             self.zoom_btns.append((key,(bx,by,bw,bh)))
         cv2.line(canvas,(zx+40,zy+8),(zx+40,zy+zh-8),THEME['border'],1)
         cv2.line(canvas,(zx+144,zy+8),(zx+144,zy+zh-8),THEME['border'],1)
+        # -------------------- MODO DIFF: por cima de tudo --------------------
+        if self.modo_diff:
+            cv2.rectangle(canvas,(self._cx0(),self._toolbar_h()),(self.left_w,self.view_h-36),THEME['card_alt'],-1)
+            self._render_diff(canvas)
         bar_y=self.view_h-36
         cv2.rectangle(canvas,(0,bar_y),(self.view_w,self.view_h),THEME['panel_status'],-1)
         cv2.line(canvas,(0,bar_y),(self.view_w,bar_y),THEME['border'],1)
@@ -4911,7 +5099,7 @@ class AppV101:
         cv2.putText(canvas,_ascii(meio),(mx,self.view_h-13),cv2.FONT_HERSHEY_SIMPLEX,fsb,THEME['text_dim'],1,cv2.LINE_AA)
         if time.time()<self._flash_until and self._flash_msg:
             msg=_ascii(self._flash_msg)
-            (fw,fh),_=cv2.getTextSize(msg,cv2.FONT_HERSHEY_SIMPLEX,0.55,2); fx=self._cx0()+self._canvas_w()//2-fw//2; fy=toolbar_h+40; cv2.rectangle(canvas,(fx-16,fy-25),(fx+fw+16,fy+11),THEME['shadow'],-1); draw_rounded_rect(canvas,fx-15,fy-25,fw+30,35,8,THEME['card'],-1); draw_rounded_rect(canvas,fx-15,fy-25,fw+30,35,8,(0,0,0),2,self._flash_cor); cv2.putText(canvas,msg,(fx,fy),cv2.FONT_HERSHEY_SIMPLEX,0.55,_tinta(self._flash_cor),2,cv2.LINE_AA)
+            (fw,fh),_=cv2.getTextSize(msg,cv2.FONT_HERSHEY_SIMPLEX,0.55,2); fx=self._cx0()+self._canvas_w()//2-fw//2; fy=(self.view_h-84) if self.modo_diff else (toolbar_h+40); cv2.rectangle(canvas,(fx-16,fy-25),(fx+fw+16,fy+11),THEME['shadow'],-1); draw_rounded_rect(canvas,fx-15,fy-25,fw+30,35,8,THEME['card'],-1); draw_rounded_rect(canvas,fx-15,fy-25,fw+30,35,8,(0,0,0),2,self._flash_cor); cv2.putText(canvas,msg,(fx,fy),cv2.FONT_HERSHEY_SIMPLEX,0.55,_tinta(self._flash_cor),2,cv2.LINE_AA)
         # TOOLTIP (com pré-visualização para abas de visão)
         if self.tooltip_shown and self.tooltip_title:
             preview=None
@@ -5344,8 +5532,10 @@ class AppV101:
                 if now-self.autosave_t>60:
                     self._autosave(); self.autosave_t=now
                 self._update_tooltip(self.mouse_x, self.mouse_y, now)
+                self._rebuild_toolbar()
                 canvas=self._render(); cv2.imshow(self.JANELA,canvas)
                 self._verificar_align_job()
+                self._verificar_diff_job()
                 if cv2.getWindowProperty(self.JANELA,cv2.WND_PROP_VISIBLE)<1: break
                 try: key_raw=cv2.waitKeyEx(30)
                 except AttributeError: key_raw=cv2.waitKey(30)
@@ -5383,6 +5573,7 @@ class AppV101:
                 if key==255: continue
                 if key==27:
                     if self.tooltip_shown: self.tooltip_shown=False; self.tooltip_target=None; continue
+                    if self.modo_diff: self._toggle_diff(); continue
                     if any(m.visible for m in (self.context_menu_pad,self.context_menu_comp,self.context_menu_familia,self.context_menu_anot)):
                         for m in (self.context_menu_pad,self.context_menu_comp,self.context_menu_familia,self.context_menu_anot): m.hide()
                         continue
