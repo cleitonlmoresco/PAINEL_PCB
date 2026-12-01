@@ -235,6 +235,31 @@ def similaridade_ls(P, Q, mirror):
     return H
 
 
+def similaridade_robusta(P, Q, mirror, iteracoes=4, corte=2.5):
+    """Similaridade P->Q descartando correspondencias fora do padrao (robusta).
+
+    Usa mediana + MAD para cortar outliers e refaz o ajuste.  Serve para
+    refinar o alinhamento grosso usando os pads que ja casaram."""
+    P = np.asarray(P, float).reshape(-1, 2)
+    Q = np.asarray(Q, float).reshape(-1, 2)
+    if len(P) < 4:
+        return similaridade_ls(P, Q, mirror)
+    H = similaridade_ls(P, Q, mirror)
+    for _ in range(iteracoes):
+        if H is None:
+            return None
+        R = np.linalg.norm(_aplicar(H, P) - Q, axis=1)
+        med = float(np.median(R))
+        mad = float(np.median(np.abs(R - med))) + 1e-9
+        keep = R <= med + corte * 1.4826 * mad
+        if keep.all() or keep.sum() < 4:
+            break
+        P = P[keep]
+        Q = Q[keep]
+        H = similaridade_ls(P, Q, mirror)
+    return H
+
+
 # ==============================================================  busca global
 
 

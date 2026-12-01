@@ -1741,24 +1741,15 @@ class AppV101:
             self._flash("Alinhamento pronto - volte para a visao de origem para aplicar",cor=(0,200,255),dur=4.0); return
         self._aplicar_vinculo_silhueta(al,job['alvo'],inverter=job.get('inverter',False))
 
-    def _aplicar_vinculo_silhueta(self,al,alvo_view,inverter=False):
-        """Vincula pads passantes usando o H da silhueta (o H ja inclui o espelho)."""
-        vd_alvo=self.views_store.get(alvo_view) or {}
-        alvo_pads=vd_alvo.get('pads') or []
-        if not alvo_pads:
-            self._flash("Visao alvo sem pads para vincular",cor=(255,180,0),dur=3.0); return
-        H=np.linalg.inv(al.H) if inverter else al.H
+    def _casar_pads_por_H(self,H,alvo_pads,tol):
+        """Casa pads desta visao com os da visao alvo usando o H dado."""
         pts=align_silhueta.aplicar_H(H,[(p.get('cx',0),p.get('cy',0)) for p in self.pads])
-        # erro medido do metodo: ~0,5% da maior dimensao da imagem nas fotos originais
-        base=0.006*max(getattr(self,'img',np.zeros((1,1,3))).shape[:2])
         cand=[]
         for i,(x,y) in enumerate(pts):
             ds=sorted(((((x-q.get('cx',0))**2+(y-q.get('cy',0))**2)**0.5),j) for j,q in enumerate(alvo_pads))
             if not ds: continue
             d0,j0=ds[0]
             d1=ds[1][0] if len(ds)>1 else 1e9
-            p=self.pads[i]; q=alvo_pads[j0]
-            tol=min(90.0,max(28.0,base,0.55*max(p.get('w',12),q.get('w',12),p.get('h',12),q.get('h',12))))
             if d0>tol: continue
             # se o segundo pad mais proximo esta quase tao perto, o casamento e ambiguo
             if d1<1.6*d0 and (d1-d0)<40.0: continue
@@ -1768,22 +1759,59 @@ class AppV101:
         for d,i,j in cand:
             if i in usados_a or j in usados_b: continue
             pares.append((self.pads[i],alvo_pads[j])); usados_a.add(i); usados_b.add(j)
+        return pts,pares
+
+    def _aplicar_vinculo_silhueta(self,al,alvo_view,inverter=False):
+        """Vincula pads passantes usando o H da silhueta (o H ja inclui o espelho)."""
+        vd_alvo=self.views_store.get(alvo_view) or {}
+        alvo_pads=vd_alvo.get('pads') or []
+        if not alvo_pads:
+            self._flash("Visao alvo sem pads para vincular",cor=(255,180,0),dur=3.0); return
+        H0=np.linalg.inv(al.H) if inverter else np.asarray(al.H,dtype=float)
+        mirror=-1 if np.linalg.det(H0[:2,:2])<0 else 1
+        # erro medido do metodo: ~0,5% da maior dimensao da imagem nas fotos originais
+        base=0.006*max(getattr(self,'img',np.zeros((1,1,3))).shape[:2])
+        H=H0
+        _,pares=self._casar_pads_por_H(H,alvo_pads,min(90.0,max(28.0,base)))
+        def _med(ps):
+            return float(np.median([((p['cx']-q['cx'])**2+(p['cy']-q['cy'])**2)**0.5 for p,q in ps])) if ps else 1e9
+        melhor=(len(pares),-_med(pares),H,pares)
+        # refino: ajusta uma similaridade com os pares e recasa (2-3 iteracoes)
+        for _ in range(3):
+            if len(pares)<6: break
+            P=np.array([(p.get('cx',0),p.get('cy',0)) for p,q in pares],dtype=float)
+            Q=np.array([(q.get('cx',0),q.get('cy',0)) for p,q in pares],dtype=float)
+            Hn=align_silhueta.similaridade_robusta(P,Q,mirror)
+            if Hn is None: break
+            _,pares_n=self._casar_pads_por_H(Hn,alvo_pads,max(22.0,base*0.5))
+            if not pares_n: break
+            H,pares=Hn,pares_n
+            chave=(len(pares_n),-_med(pares_n))
+            if chave>melhor[:2]: melhor=(chave[0],chave[1],Hn,pares_n)
+        H,pares=melhor[2],melhor[3]
         escala=al.escala or 0.0
         if not pares:
             self._flash(f"Silhueta alinhou (escala {escala:.3f}) mas nenhum pad casou - use o manual",cor=(255,120,0),dur=4.0); return
+        novos=0; conflitos=0
         for p,q in pares:
-            uid=p.get('link') or q.get('link') or self._novo_uid('lk')
-            p['link']=uid; q['link']=uid
+            lp,lq=p.get('link'),q.get('link')
+            if (lp and lp!=lq) or (lq and lq!=lp): conflitos+=1; continue
+            if lp and lp==lq: continue
+            uid=self._novo_uid('lk')
+            p['link']=uid; q['link']=uid; novos+=1
         for p,q in pares:
-            neta=next((n for n in self.nets if p.get('id') in n.get('pads',[])),None)
-            netb=next((n for n in (vd_alvo.get('nets') or []) if q.get('id') in n.get('pads',[])),None)
-            if neta and netb:
-                uid=neta.get('uid') or netb.get('uid') or self._novo_uid('net')
-                neta['uid']=uid; netb['uid']=uid
+            if p.get('link') and p.get('link')==q.get('link'):
+                self._fundir_familias(self.view_atual,p,alvo_view,q)
         self.views_store[self.view_atual]=self._snapshot_view()
         self._propagar_todos()
         self._marcar_dirty(); self._salvar_sessao()
-        self._flash(f"Silhueta: {len(pares)} pads vinculados com {alvo_view.upper()} ({al.metodo}, escala {escala:.3f})",cor=(0,220,120),dur=4.0)
+        med=float('nan')
+        if pares:
+            P=np.array([(p.get('cx',0),p.get('cy',0)) for p,q in pares],dtype=float)
+            Q=np.array([(q.get('cx',0),q.get('cy',0)) for p,q in pares],dtype=float)
+            med=float(np.median(np.linalg.norm(align_silhueta.aplicar_H(H,P)-Q,axis=1)))
+        extra=f" | {conflitos} ignorados (ja vinculados)" if conflitos else ""
+        self._flash(f"Silhueta: {novos} pads vinculados com {alvo_view.upper()} (erro medio {med:.0f}px, escala {escala:.3f}){extra}",cor=(0,220,120),dur=5.0)
 
     # ------------------------------------------------------------------
     # v11.2: produtividade de bancada

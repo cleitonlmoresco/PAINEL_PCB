@@ -53,7 +53,10 @@ def test_aplicar_h_lista_vazia():
     assert out.shape == (0, 2)
 
 
-class _AppStub:
+from app.app import AppV101
+
+
+class _AppStub(AppV101):
     """Stub minimo para testar o vinculo por silhueta sem abrir a janela."""
 
     def __init__(self, pads, alvo_pads):
@@ -84,8 +87,6 @@ class _AppStub:
 
 
 def test_aplicar_vinculo_silhueta_casa_pads_proximos():
-    from app.app import AppV101 as App
-
     pads = [{'id': 1, 'cx': 100, 'cy': 100, 'w': 20, 'h': 20}]
     alvo = [{'id': 2, 'cx': 105, 'cy': 103, 'w': 20, 'h': 20}]
     stub = _AppStub(pads, alvo)
@@ -93,14 +94,12 @@ def test_aplicar_vinculo_silhueta_casa_pads_proximos():
     al.H = np.eye(3)
     al.escala = 1.0
     al.metodo = 'teste'
-    App._aplicar_vinculo_silhueta(stub, al, 'verso')
+    stub._aplicar_vinculo_silhueta(al, 'verso')
     assert pads[0].get('link') == 'lk_teste'
     assert alvo[0].get('link') == 'lk_teste'
 
 
 def test_aplicar_vinculo_silhueta_ignora_pad_longe():
-    from app.app import AppV101 as App
-
     pads = [{'id': 1, 'cx': 100, 'cy': 100, 'w': 20, 'h': 20}]
     alvo = [{'id': 2, 'cx': 400, 'cy': 400, 'w': 20, 'h': 20}]
     stub = _AppStub(pads, alvo)
@@ -108,7 +107,20 @@ def test_aplicar_vinculo_silhueta_ignora_pad_longe():
     al.H = np.eye(3)
     al.escala = 1.0
     al.metodo = 'teste'
-    App._aplicar_vinculo_silhueta(stub, al, 'verso')
+    stub._aplicar_vinculo_silhueta(al, 'verso')
     assert pads[0].get('link') is None
     assert alvo[0].get('link') is None
     assert any('nenhum pad casou' in f for f in stub.flashes)
+
+
+def test_nao_sobrescreve_vinculo_existente():
+    pads = [{'id': 1, 'cx': 100, 'cy': 100, 'w': 20, 'h': 20, 'link': 'lk_antigo'}]
+    alvo = [{'id': 2, 'cx': 103, 'cy': 101, 'w': 20, 'h': 20, 'link': 'lk_outro'}]
+    stub = _AppStub(pads, alvo)
+    al = align_silhueta.Alinhamento()
+    al.H = np.eye(3)
+    al.escala = 1.0
+    al.metodo = 'teste'
+    stub._aplicar_vinculo_silhueta(al, 'verso')
+    assert pads[0]['link'] == 'lk_antigo'
+    assert alvo[0]['link'] == 'lk_outro'
