@@ -2192,17 +2192,17 @@ class AppV101:
 
     # ==================== DIFF VIEWER (frente x verso) ====================
 
+    def _view_tem_imagem(self,view):
+        """True se a visão tem uma imagem que existe no disco."""
+        vd=self.views_store.get(view) or {}
+        caminho=vd.get('img_path')
+        if not caminho: return False
+        caminho=self._resolver_img_sessao(caminho,self.out_dir)
+        return bool(caminho and os.path.exists(caminho))
+
     def _tem_duas_visoes_com_imagem(self):
         """Retorna True se pelo menos 2 visões têm imagem definida."""
-        cont=0
-        for c,_,_ in self.views_disponiveis:
-            vd=self.views_store.get(c) or {}
-            caminho=vd.get('img_path')
-            if caminho:
-                caminho=self._resolver_img_sessao(caminho,self.out_dir)
-                if caminho and os.path.exists(caminho):
-                    cont+=1
-        return cont>=2
+        return sum(1 for c,_,_ in self.views_disponiveis if self._view_tem_imagem(c))>=2
 
     def _carregar_imagem_view(self, view):
         """Carrega a imagem de uma visão (frente/verso/conector) e retorna (img, caminho)."""
@@ -2225,8 +2225,8 @@ class AppV101:
 
     def _toggle_diff(self):
         """Ativa/desativa o modo diff viewer."""
-        if not self._tem_duas_visoes_com_imagem():
-            self._flash("Diff precisa de 2 visões com imagem (ex: frente + verso). Use [6] Foto da Visão.",cor=(255,180,0),dur=4.0)
+        if not (self._view_tem_imagem(self.diff_view_ref) and self._view_tem_imagem(self.diff_view_alvo)):
+            self._flash(f"Diff precisa de imagem em {self.diff_view_ref.upper()} e {self.diff_view_alvo.upper()}. Use [6] Foto da Visão.",cor=(255,180,0),dur=4.5)
             return
         self.modo_diff=not self.modo_diff
         self._diff_cache=None; self._diff_cache_key=None
@@ -2275,8 +2275,8 @@ class AppV101:
 
     def _recalcular_diff(self):
         """Calcula o diff em segundo plano (ORB e, se falhar, silhueta)."""
-        if not self._tem_duas_visoes_com_imagem():
-            self._flash("Diff: defina imagem em 2 visões antes",cor=(255,180,0),dur=3.0); return
+        if not (self._view_tem_imagem(self.diff_view_ref) and self._view_tem_imagem(self.diff_view_alvo)):
+            self._flash(f"Diff: defina imagem em {self.diff_view_ref.upper()} e {self.diff_view_alvo.upper()} antes",cor=(255,180,0),dur=3.5); return
         if self._diff_job is not None and not self._diff_job.get('done'):
             self._flash("Diff: calculo ja em andamento - aguarde",cor=(0,200,255),dur=2.5); return
         img_a,_ = self._carregar_imagem_view(self.diff_view_ref)
