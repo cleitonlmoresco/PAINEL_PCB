@@ -236,8 +236,15 @@ corrigiu os seguintes bugs:
 ## Pads passantes (frente ↔ verso)
 - Ao trocar de visão, o app **alinha as fotos** (ORB + espelho) e vincula
   automaticamente os pads do **mesmo furo/pad** dos dois lados
+- Se o ORB falhar (frente e verso têm conteúdo muito diferente), o botão
+  **Vincular** cai no **alinhamento por silhueta + recortes**: segmenta a placa
+  na frente, casa o contorno com as bordas do verso (escala, rotação e espelho
+  automáticos) e refina com furos/ranhuras. Roda em segundo plano (~1 min) e
+  depois vincula os pads que caem dentro da tolerância, ignorando casos ambíguos
 - Pads vinculados mostram um losango branco e "Passante: VERSO #x" no inspetor
 - **Famílias se propagam**: conectar/renomear/cor numa visão atualiza a outra
+- Ao vincular dois pads que já estavam em famílias diferentes, as famílias são
+  **unificadas** automaticamente (mantém a de mais membros)
 - **Medição se propaga**: medir num lado copia status/valores para o pad equivalente
 - Manual: selecione um pad → `Ctrl+K` → "Vincular pad manual"; troque de visão,
   selecione o equivalente e repita

@@ -22,6 +22,7 @@ import zlib
 import unicodedata
 import webbrowser
 import uuid
+import threading
 
 
 def _ascii(t):
@@ -46,6 +47,7 @@ from core import gpu as gpu_lib
 from core import prefs as prefs_lib
 from core import report as report_lib
 from core import transform as transform_lib
+from core import align_silhueta
 from core import kicad as kicad_lib
 from core import dialogs as dialogs_lib
 from core import diff_viewer as diff_lib
@@ -224,6 +226,9 @@ class AppV101:
         self.comp_drag_kind=None; self.comp_drag_orig=None
         self.autosave_t=0.0
         self.views_store={}
+        # cache do alinhamento por silhueta (frente->verso) e job em segundo plano
+        self._align_silhueta_cache={}
+        self._align_job=None
         self.view_atual='frente'
         self.views_disponiveis=[('frente','FRENTE','3'),('verso','VERSO','4'),('conector','CONECTOR','5')]
         self._thumbs={}
@@ -762,6 +767,10 @@ class AppV101:
         if self.right_mode=='edit' and self.selected is not None: self._iniciar_edicao(self.selected,reentrar=True)
         elif self.right_mode=='componentes' and self.comp_selected is not None: self._refresh_comp_field_labels()
     def _cancel_inline_input(self):
+        # FIX: so mexe no modo se havia algo sendo editado. Antes, trocar de visao
+        # (teclas 3/4) chamava isso sempre e derrubava CONECTAR/MEDIR para NAVEGAR.
+        if not self.inline_input_active and not self.inline_input_field:
+            return
         field=self.inline_input_field; target=self.inline_input_target_id
         if field=='anotacao' and target is not None:
             a=self._anotacao_por_id(target)
@@ -1580,7 +1589,32 @@ class AppV101:
             self._flash("Imagem da visao alvo nao encontrada",cor=(255,0,0),dur=2.5); return
         H,mirror,score=transform_lib.alinhar_melhor(self.img,img_alvo)
         if H is None or score<10:
-            self._flash("Alinhamento fraco - use o vinculo manual (2 cliques)",cor=(255,120,0),dur=3.5); return
+            # fallback: silhueta da placa + recortes (funciona quando ORB nao tem
+            # descritores em comum, ex.: cobre da frente x trilhas do verso).
+            # Roda em segundo plano (~1 min) para nao travar a janela.
+            chave=self._chave_align(self.view_atual,alvo_view)
+            al=self._align_silhueta_cache.get(chave)
+            if al is not None:
+                self._aplicar_vinculo_silhueta(al,alvo_view,inverter=(self.view_atual!='frente' and alvo_view=='frente')); return
+            if self._align_job is not None and not self._align_job.get('done'):
+                self._flash("Alinhamento por silhueta ja esta rodando - aguarde",cor=(0,200,255),dur=3.0); return
+            # a silhueta e melhor na FRENTE: se estiver no verso, calcula frente->verso e inverte
+            if self.view_atual=='frente' and alvo_view!='frente':
+                img_a,img_b,inverter=self.img,img_alvo,False
+            elif alvo_view=='frente':
+                img_a,img_b,inverter=img_alvo,self.img,True
+            else:
+                img_a,img_b,inverter=self.img,img_alvo,False
+            job={'view':self.view_atual,'alvo':alvo_view,'chave':chave,'inverter':inverter,
+                 'done':False,'result':None,'error':None}
+            def _trabalho(job=job,img_a=img_a,img_b=img_b):
+                try: job['result']=align_silhueta.alinhar(img_a,img_b)
+                except Exception as e: job['error']=e
+                finally: job['done']=True
+            threading.Thread(target=_trabalho,daemon=True).start()
+            self._align_job=job
+            self._flash("Alinhando pela silhueta em segundo plano (~1 min)...",cor=(0,200,255),dur=6.0)
+            return
         w_alvo=img_alvo.shape[1]
         pts=transform_lib.aplicar_h(H,[(p.get('cx',0),p.get('cy',0)) for p in self.pads])
         if mirror: pts=[(w_alvo-x,y) for x,y in pts]
@@ -1640,10 +1674,116 @@ class AppV101:
         uid=pa.get('link') or p.get('link') or self._novo_uid('lk')
         pa['link']=uid; p['link']=uid
         self._link_pendente=None
+        fundidas=self._fundir_familias(view_a,pa,self.view_atual,p)
         self.views_store[self.view_atual]=self._snapshot_view()
         self._propagar_todos()
         self._marcar_dirty(); self._salvar_sessao()
-        self._flash(f"Vinculado: {view_a.upper()} #{pid_a} <-> {self.view_atual.upper()} #{pid}",cor=(0,220,120),dur=3.5)
+        extra=f" | familias unificadas: {fundidas}" if fundidas else ""
+        self._flash(f"Vinculado: {view_a.upper()} #{pid_a} <-> {self.view_atual.upper()} #{pid}{extra}",cor=(0,220,120),dur=3.5)
+
+    def _fundir_familias(self,view_a,pa,view_b,pb):
+        """Une as familias dos dois pads vinculados numa so (mesmo no eletrico).
+
+        Devolve quantas familias foram absorvidas (0 se nada a fazer)."""
+        va=self.views_store.get(view_a) or {}
+        vb=self.views_store.get(view_b) or {}
+        na=next((n for n in (va.get('nets') or []) if pa.get('id') in (n.get('pads') or [])),None)
+        nb=next((n for n in (vb.get('nets') or []) if pb.get('id') in (n.get('pads') or [])),None)
+        if not na or not nb or na is nb: return 0
+        ua,ub=na.get('uid'),nb.get('uid')
+        if ua and ua==ub: return 0
+        # sobrevivente: a familia com mais membros (empate: a de origem)
+        sobre,outro=(na,nb) if len(na.get('pads') or [])>=len(nb.get('pads') or []) else (nb,na)
+        uid_sobre=self._garantir_net_uid(sobre)
+        uid_outro=outro.get('uid')
+        nome=sobre.get('nome') or outro.get('nome') or ''
+        cor=sobre.get('cor') or outro.get('cor')
+        absorvidas=0
+        for _view,_pads,nets,_vd in self._iter_views_dados():
+            alvo=self._net_uid_em(nets,uid_sobre)
+            velho=self._net_uid_em(nets,uid_outro) if uid_outro else None
+            if velho is not None and velho is not alvo:
+                if alvo is not None:
+                    for pid in (velho.get('pads') or []):
+                        if pid not in alvo['pads']: alvo['pads'].append(pid)
+                    nets.remove(velho); absorvidas+=1
+                else:
+                    velho['uid']=uid_sobre; alvo=velho; absorvidas+=1
+            if alvo is not None:
+                if nome: alvo['nome']=nome
+                if cor: alvo['cor']=list(cor)
+        return absorvidas
+
+    def _chave_align(self,view_a,view_b):
+        """Chave de cache do alinhamento por par de imagens."""
+        def _caminho(v):
+            if v==self.view_atual and getattr(self,'img_path_original',None):
+                p=self.img_path_original
+            else:
+                p=(self.views_store.get(v) or {}).get('img_path') or ''
+            return os.path.normcase(os.path.abspath(p)) if p else ''
+        return (view_a,view_b,_caminho(view_a),_caminho(view_b))
+
+    def _verificar_align_job(self):
+        """Aplica o alinhamento por silhueta quando a thread termina (chamado no loop)."""
+        job=self._align_job
+        if job is None or not job.get('done'): return
+        self._align_job=None
+        if job.get('error') is not None:
+            self._flash(f"Silhueta falhou: {job['error']}",cor=(255,80,80),dur=4.0); return
+        al=job.get('result')
+        if al is None: return
+        self._align_silhueta_cache[job['chave']]=al
+        # guarda tambem na direcao inversa (o H e sempre FRENTE->VERSO)
+        try: self._align_silhueta_cache[(job['alvo'],job['view'],job['chave'][3],job['chave'][2])]=al
+        except Exception: pass
+        if self.view_atual!=job['view']:
+            self._flash("Alinhamento pronto - volte para a visao de origem para aplicar",cor=(0,200,255),dur=4.0); return
+        self._aplicar_vinculo_silhueta(al,job['alvo'],inverter=job.get('inverter',False))
+
+    def _aplicar_vinculo_silhueta(self,al,alvo_view,inverter=False):
+        """Vincula pads passantes usando o H da silhueta (o H ja inclui o espelho)."""
+        vd_alvo=self.views_store.get(alvo_view) or {}
+        alvo_pads=vd_alvo.get('pads') or []
+        if not alvo_pads:
+            self._flash("Visao alvo sem pads para vincular",cor=(255,180,0),dur=3.0); return
+        H=np.linalg.inv(al.H) if inverter else al.H
+        pts=align_silhueta.aplicar_H(H,[(p.get('cx',0),p.get('cy',0)) for p in self.pads])
+        # erro medido do metodo: ~0,5% da maior dimensao da imagem nas fotos originais
+        base=0.006*max(getattr(self,'img',np.zeros((1,1,3))).shape[:2])
+        cand=[]
+        for i,(x,y) in enumerate(pts):
+            ds=sorted(((((x-q.get('cx',0))**2+(y-q.get('cy',0))**2)**0.5),j) for j,q in enumerate(alvo_pads))
+            if not ds: continue
+            d0,j0=ds[0]
+            d1=ds[1][0] if len(ds)>1 else 1e9
+            p=self.pads[i]; q=alvo_pads[j0]
+            tol=min(90.0,max(28.0,base,0.55*max(p.get('w',12),q.get('w',12),p.get('h',12),q.get('h',12))))
+            if d0>tol: continue
+            # se o segundo pad mais proximo esta quase tao perto, o casamento e ambiguo
+            if d1<1.6*d0 and (d1-d0)<40.0: continue
+            cand.append((d0,i,j0))
+        cand.sort(key=lambda t:t[0])
+        usados_a=set(); usados_b=set(); pares=[]
+        for d,i,j in cand:
+            if i in usados_a or j in usados_b: continue
+            pares.append((self.pads[i],alvo_pads[j])); usados_a.add(i); usados_b.add(j)
+        escala=al.escala or 0.0
+        if not pares:
+            self._flash(f"Silhueta alinhou (escala {escala:.3f}) mas nenhum pad casou - use o manual",cor=(255,120,0),dur=4.0); return
+        for p,q in pares:
+            uid=p.get('link') or q.get('link') or self._novo_uid('lk')
+            p['link']=uid; q['link']=uid
+        for p,q in pares:
+            neta=next((n for n in self.nets if p.get('id') in n.get('pads',[])),None)
+            netb=next((n for n in (vd_alvo.get('nets') or []) if q.get('id') in n.get('pads',[])),None)
+            if neta and netb:
+                uid=neta.get('uid') or netb.get('uid') or self._novo_uid('net')
+                neta['uid']=uid; netb['uid']=uid
+        self.views_store[self.view_atual]=self._snapshot_view()
+        self._propagar_todos()
+        self._marcar_dirty(); self._salvar_sessao()
+        self._flash(f"Silhueta: {len(pares)} pads vinculados com {alvo_view.upper()} ({al.metodo}, escala {escala:.3f})",cor=(0,220,120),dur=4.0)
 
     # ------------------------------------------------------------------
     # v11.2: produtividade de bancada
@@ -5177,6 +5317,7 @@ class AppV101:
                     self._autosave(); self.autosave_t=now
                 self._update_tooltip(self.mouse_x, self.mouse_y, now)
                 canvas=self._render(); cv2.imshow(self.JANELA,canvas)
+                self._verificar_align_job()
                 if cv2.getWindowProperty(self.JANELA,cv2.WND_PROP_VISIBLE)<1: break
                 try: key_raw=cv2.waitKeyEx(30)
                 except AttributeError: key_raw=cv2.waitKey(30)

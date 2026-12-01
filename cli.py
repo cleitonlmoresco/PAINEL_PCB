@@ -16,7 +16,7 @@ except ImportError:
     print("Erro: typer não instalado. pip install typer", file=sys.stderr)
     sys.exit(1)
 
-from core.plugin_system import create_plugin_manager, PluginError
+from core.plugin_system import create_plugin_manager, PluginError, PluginManager
 
 app = typer.Typer(
     name="anotador",
